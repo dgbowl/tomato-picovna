@@ -158,6 +158,7 @@ class Component(ModelComponent):
         elif attr == "power_level":
             self.power_level = val
         elif attr == "sweep_params":
+            logger.critical(f"{val=}")
             self.sweep_params = val
         elif attr == "calibration":
             self.calibration = val
@@ -168,7 +169,9 @@ class Component(ModelComponent):
         return capabs
 
     def prepare_task(self, task, **kwargs):
-        super().prepare_task(task, **kwargs)
+        if task.task_params is not None:
+            for k, v in task.task_params.items():
+                self.set_attr(attr=k, val=v)
         if self.calibration is not None:
             logger.debug("%s: loading calibration '%s'", self.name, self.calibration)
             self.instrument.applyCalibrationFromFile(self.calibration)
@@ -184,7 +187,7 @@ class Component(ModelComponent):
             self.instrument.loadFactoryCalibration()
 
     def do_measure(self, **kwargs: dict):
-        logger.debug("%s: building sweep", self.name)
+        logger.debug("%s: building a sweep", self.name)
         task_sweep_config = self._build_sweep(self.driver.vna)  # ty: ignore
 
         logger.debug("%s: performing measurement", self.name)
@@ -228,7 +231,6 @@ class Component(ModelComponent):
             del instrument
 
     def _build_sweep(self, vna: ModuleType):
-        logger.debug("%s: building a sweep", self.name)
         mc = vna.MeasurementConfiguration()
         if self.sweep_params.step is not None:
             points = np.arange(
