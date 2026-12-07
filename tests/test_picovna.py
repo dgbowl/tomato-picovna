@@ -7,8 +7,8 @@ from tomato.models import Component
 from tomato_picovna import DriverInterface
 
 ADDR = None
-CHAN = "10708"
-# CHAN = "DEMO000"
+# CHAN = "10708"
+CHAN = "DEMO000"
 
 cmp = Component(driver="picovna", address=ADDR, channel=CHAN, device="vna")
 

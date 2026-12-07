@@ -16,7 +16,6 @@ from tomato.driverinterface_3_0 import (
     ModelComponent,
     ModelInterface,
     Settings,
-    Status,
 )
 from tomato.driverinterface_3_0.decorators import coerce_val
 from tomato.driverinterface_3_0.types import Val
@@ -93,34 +92,26 @@ class DriverInterface(ModelInterface):
 
 class Component(ModelComponent):
     instrument: Any
-    task_sweep_config: Any
     frequency_unit: str = "Hz"
     frequency_min: Quantity
     frequency_max: Quantity
-    ports: set
 
+    temperature: Quantity
     bandwidth: Quantity
     power_level: Quantity
     sweep_params: Sweep
     sweep_nports: int
     calibration: str | None
 
-    @property
-    def temperature(self) -> Quantity:
-        temp = self.instrument.getTemperature()
-        return Quantity(temp, "celsius")
-
     def __init__(
         self, driver: DriverInterface, name: str, channel: str, **kwargs: dict
     ):
-        super().__init__(driver, name)
         assert driver.vna is not None
         # Will raise vna.vna.DeviceNotFoundException if channel is incorrect
         self.instrument = driver.vna.Device.open(channel)
         info = self.instrument.getInfo()
         self.frequency_min = Quantity(info.minSweepFrequencyHz, "Hz")
         self.frequency_max = Quantity(info.maxSweepFrequencyHz, "Hz")
-        self.task_sweep_config = None
         self.bandwidth = Quantity(max(BANDWIDTH_SET), "Hz")
         self.power_level = Quantity("-3 dBm")
         self.sweep_params = Sweep(
@@ -128,16 +119,22 @@ class Component(ModelComponent):
             stop=self.frequency_max,
             points=min(POINTS_SET),
         )
-        self.calibration = None
         self.sweep_nports = 1
-        self.ports = {"S11"}
-        logger.debug("building sweep")
-        self.task_sweep_config = self._build_sweep(
-            self.sweep_params,
-            self.power_level.to("dBm").m,
-            self.bandwidth.to("Hz").m,
-            driver.vna,
-        )
+        self.calibration = None
+        super().__init__(driver, name, **kwargs)
+        self.task_list.put("measure")
+
+    @property
+    def _temperature(self) -> float:
+        try:
+            temp = self.instrument.getTemperature()
+        except self.driver.vna.OperationNotSupportedException:  # ty: ignore
+            temp = "NaN"
+        return float(temp)
+
+    def action_idle(self):
+        temp = self._temperature
+        self.temperature = Quantity(temp, "celsius")
 
     def attrs(self, **kwargs: dict) -> dict[str, Attr]:
         attrs_dict = {
@@ -157,143 +154,103 @@ class Component(ModelComponent):
                 raise ValueError(f"'bandwidth' of {val} is not permitted")
             self.bandwidth = val
         elif attr == "sweep_nports":
-            if val == 1:
-                self.ports = {"S11"}
-            elif val == 2:
-                self.ports = {"S11", "S12", "S21", "S22"}
-            else:
-                raise ValueError(f"'sweep_nports' has to be 1 or 2, not {val}")
             self.sweep_nports = val
         elif attr == "power_level":
             self.power_level = val
         elif attr == "sweep_params":
+            logger.critical(f"{val=}")
             self.sweep_params = val
-            self.task_sweep_config = self._build_sweep(
-                self.sweep_params,
-                self.power_level.to("dBm").m,
-                self.bandwidth.to("Hz").m,
-                self.driver.vna,  # ty: ignore
-            )
         elif attr == "calibration":
             self.calibration = val
         return val
-
-    def get_attr(self, attr: str, **kwargs: dict) -> Val:
-        if attr not in self.attrs():
-            raise AttributeError(f"Unknown attr: {attr!r}")
-        return getattr(self, attr)
 
     def capabilities(self, **kwargs: dict) -> set:
         capabs = {"linear_sweep"}
         return capabs
 
     def prepare_task(self, task, **kwargs):
-        super().prepare_task(task, **kwargs)
+        if task.task_params is not None:
+            for k, v in task.task_params.items():
+                self.set_attr(attr=k, val=v)
         if self.calibration is not None:
-            logger.debug("loading calibration '%s'", self.calibration)
+            logger.debug("%s: loading calibration '%s'", self.name, self.calibration)
             self.instrument.applyCalibrationFromFile(self.calibration)
         elif self.driver.settings.calibration is not None:  # ty: ignore
-            logger.debug("loading calibration '%s'", self.driver.settings.calibration)  # ty: ignore
+            logger.debug(
+                "%s: loading calibration '%s'",
+                self.name,
+                self.driver.settings.calibration,  # ty: ignore
+            )
             self.instrument.applyCalibrationFromFile(self.driver.settings.calibration)  # ty: ignore
         else:
-            logger.debug("loading factory calibration")
+            logger.debug("%s: loading factory calibration", self.name)
             self.instrument.loadFactoryCalibration()
-        logger.debug("building sweep")
-        self.task_sweep_config = self._build_sweep(
-            self.sweep_params,
-            self.power_level.to("dBm").m,
-            self.bandwidth.to("Hz").m,
-            self.driver.vna,  # ty: ignore
-        )
 
     def do_measure(self, **kwargs: dict):
-        logger.debug("performing measurement")
+        logger.debug("%s: building a sweep", self.name)
+        task_sweep_config = self._build_sweep(self.driver.vna)  # ty: ignore
+
+        logger.debug("%s: performing measurement", self.name)
         coords = {"uts": (["uts"], [datetime.now(UTC).timestamp()])}
-        try:
-            temp = self.temperature
-            data_vars = {
-                "temperature": (["uts"], [temp.m], {"units": str(temp.u)}),
-            }
-        except self.driver.vna.OperationNotSupportedException:  # ty: ignore
-            logger.debug("running with a demo instrument, no temperature available")
-            data_vars = {}
 
-        ret = self.instrument.performMeasurement(self.task_sweep_config)
+        temp = self._temperature
+        self.temperature = Quantity(temp, "celsius")
+        data_vars = {
+            "temperature": (["uts"], [temp], {"units": "celsius"}),
+        }
+        ret = self.instrument.performMeasurement(task_sweep_config)
 
-        # Below is measurement in asynchronous mode.
-        # am = self.instrument.startMeasurement(self.task_sweep_config)
-        # bw = self.bandwidth.to("Hz").m
-        # npoints = self.task_sweep_config.numPoints()
-        # time.sleep(estimate_sweep_time(bw, npoints))
-        # ret = am.getAllPoints()
+        ports = {"S11"} if self.sweep_nports == 1 else {"S11", "S12", "S21", "S22"}
 
         freq = []
-        real = {k: [] for k in self.ports}
-        imag = {k: [] for k in self.ports}
+        real = {k: [] for k in ports}
+        imag = {k: [] for k in ports}
         for pt in ret:
             freq.append(pt.measurementFrequencyHz)
-            for k in self.ports:
+            for k in ports:
                 real[k].append(getattr(pt, k.lower()).real)
                 imag[k].append(getattr(pt, k.lower()).imag)
         coords["freq"] = (["freq"], freq, {"units": self.frequency_unit})
-        for k in self.ports:
-            data_vars[f"Re({k})"] = (["uts", "freq"], [real[k]])  # ty: ignore
-            data_vars[f"Im({k})"] = (["uts", "freq"], [imag[k]])  # ty: ignore
+        for k in ports:
+            data_vars[f"Re({k})"] = (["uts", "freq"], [real[k]])
+            data_vars[f"Im({k})"] = (["uts", "freq"], [imag[k]])
         self.last_data = xr.Dataset(
             data_vars=data_vars,
             coords=coords,
         )
-        logger.debug("measurement done")
+        logger.debug("%s: measurement done", self.name)
 
     def quit(self, **kwargs):
+        super().quit()
         # According to PicoVNA 5 Programming guide, to release the device
         # the instrument object should be deleted. There's no .close method.
         if self.instrument is not None:
-            logger.debug("deleting device object")
+            logger.debug("%s: deleting device object", self.name)
             instrument = self.instrument
             self.instrument = None
             del instrument
 
-    def status(self, **kwargs):
-        attrs = {}
-        for attr, props in self.attrs().items():
-            if props.status:
-                attrs[attr] = self.get_attr(attr)
-
-        ret = Status(
-            connected=True,
-            state=self.state,  # ty: ignore[invalid-argument-type]
-            can_submit=not self.task_list.full(),
-            attrs=attrs,
-            task=self.running_task,
-        )
-        return ret
-
-    @staticmethod
-    def _build_sweep(
-        sweep: Sweep, power_level: float, bandwidth: float, vna: ModuleType
-    ):
-        logger.debug("building a sweep")
+    def _build_sweep(self, vna: ModuleType):
         mc = vna.MeasurementConfiguration()
-        if sweep.step is not None:
+        if self.sweep_params.step is not None:
             points = np.arange(
-                sweep.start.to("Hz").m,
-                sweep.stop.to("Hz").m + 1,
-                step=sweep.step.to("Hz").m,
+                self.sweep_params.start.to("Hz").m,
+                self.sweep_params.stop.to("Hz").m + 1,
+                step=self.sweep_params.step.to("Hz").m,
             )
-        elif sweep.points is not None:
+        elif self.sweep_params.points is not None:
             points = np.linspace(
-                sweep.start.to("Hz").m,
-                sweep.stop.to("Hz").m,
-                num=sweep.points,
+                self.sweep_params.start.to("Hz").m,
+                self.sweep_params.stop.to("Hz").m,
+                num=self.sweep_params.points,
             )
             points = np.around(points)
-        logger.debug("adding a sweep section with %d points", len(points))
+        logger.debug("%s: adding a section with %d points", self.name, len(points))
         for p in points:
             pt = vna.MeasurementPoint()
             pt.frequencyHz = p
-            pt.powerLeveldBm = power_level
-            pt.bandwidthHz = bandwidth
+            pt.powerLeveldBm = self.power_level.m
+            pt.bandwidthHz = self.bandwidth.m
             mc.addPoint(pt)
-        logger.debug("sweep with %d total points built", len(mc.getPoints()))
+        logger.debug("%s: built sweep with %d points", self.name, len(mc.getPoints()))
         return mc

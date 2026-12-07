@@ -23,6 +23,12 @@ This driver is a wrapper around the [PicoVNA 5 SDK](https://github.com/picotech/
 2. Download the [`picovna` wheel](https://drive.google.com/file/d/1BgdIRxQK0i04qs9jHkJLOzyqN1xm91gc/view) and extract it.
 3. Pass the location of the extracted `picovna` folder as `settings.dllpath` to the driver.
 
+## Configuration:
+- `address`: device name, *Optional*.
+- `channel`: device serial number, use `DEMO000` for testing, *Required*.
+- `dllpath`: see [Installation](#Installation) above, *Required*.
+- `calibration`: path to the default calibration file, *Optional*. When not set, the factory calibration will be used.
+
 
 ## Supported functions
 
@@ -30,17 +36,21 @@ This driver is a wrapper around the [PicoVNA 5 SDK](https://github.com/picotech/
 - `linear_sweep` for performing a sweep of the reflection coefficient using linearly spaced points
 
 ### Attributes
-- `temperature`, the temperature of the PicoVNA device, `RO`, `float`
-- `bandwidth`, the filter bandwidth for the sweep in Hz, `RW`, `float`
-- `power_level`, the power amplitude of the sweep in dBm, `RW`, `float`
+- `temperature`, the temperature of the PicoVNA device, `RO`, `Quantity(..., "celsius")`.
+- `bandwidth`, the filter bandwidth for the sweep, `RW`, `Quantity(..., "Hz")`.
+- `power_level`, the power amplitude of the sweep, `RW`, `Quantity(..., "dBm")`.
 - `sweep_params`, a `Sweep` defining the acquisition parameters, containing the following attributes:
-  - `start`: low frequency of the sweep, in Hz, `RW`, `Quantity`
-  - `stop`: high frequency of the sweep, in Hz, `RW`, `Quantity` 
+
+  - `start`: low frequency of the sweep, `RW`, `Quantity(..., "Hz")`
+  - `stop`: high frequency of the sweep, `RW`, `Quantity(..., "Hz")`
   - `points`: number of points, `RW`, `int ∈ POINTS_SET`
-  - `step`: point step size in Hz, `RW`, `Quantity`
-  Note that either `points` or `step` can be supplied, not both.
-- `sweep_nports`, the number of ports to be swept, selecting a reflection (`= 1`) or transmission (`= 2`) experiment, `RW`, `int`
-- `calibration`, the path to the calibration file to be loaded before acquisition, `RW`, `str`
+  - `step`: point step size, `RW`, `Quantity(..., "Hz")`
+  
+  > [!NOTE]
+  > Either `points` or `step` can be supplied in `sweep_params`, not both.
+
+- `sweep_nports`, the number of ports to be swept, selecting a reflection (`= 1`) or transmission (`= 2`) experiment, `RW`, `int`.
+- `calibration`, the path to the calibration file to be loaded before acquisition, overrides the `calibration` parameter provided via settings, `RW`, `str`.
 
 ## Contributors
 
